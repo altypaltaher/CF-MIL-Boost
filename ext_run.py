@@ -25,6 +25,8 @@ ap.add_argument('--task', default='bin'); ap.add_argument('--mode', default='mai
 ap.add_argument('--H', type=int, default=300); ap.add_argument('--W', type=int, default=60)
 ap.add_argument('--s1', default='fixed'); ap.add_argument('--base', default='lgb,xgb'); ap.add_argument('--tag', default=None)
 ap.add_argument('--shap', type=int, default=0)
+ap.add_argument('--nocf', type=int, default=0)
+ap.add_argument('--drop_port', type=int, default=-1)  # robustness: remove all flows to this destination port (e.g. 5228, Google push) before windowing  # 1: also run the no-cross-fitting ablation; 2: run only CF-MIL-Boost and that ablation
 A = ap.parse_args()
 W_ = os.environ.get('CFMIL_WORK', os.path.dirname(os.path.abspath(__file__))) + '/'
 OUT = W_ + 'ext/'; os.makedirs(OUT + 'pred', exist_ok=True)
@@ -34,6 +36,7 @@ CAP = 150
 SEED = {'main': 1000, 'lfo': 2000, 'loco': 3000}[MODE] + REP
 
 D = pd.read_parquet(W_ + 'ctx_flows.parquet', filters=[('t', '<', HORIZON)]).reset_index(drop=True)
+if A.drop_port >= 0: D = D[D['Destination Port'] != A.drop_port].reset_index(drop=True)
 FEAT = [c for c in D.columns if c not in ('t', 'cid', 'cat', 'fam') and not c.startswith('ctx_')]
 CTX = [c for c in D.columns if c.startswith('ctx_')]
 X = np.array(D[FEAT + CTX].to_numpy(np.float32), copy=True); X[~np.isfinite(X)] = np.nan
@@ -171,6 +174,23 @@ if A.shap:
     names = [f'{s}_{k}' for s in ('mean', 'max', 'median', 'q90', 'std') for k in range(nS // 5)] + \
             [f'{s}:{f}' for s in ('mean', 'std', 'max') for f in FEAT] + ['log_count']
     np.savez_compressed(OUT + f'pred/shap_{TAG}_r{REP}.npz', mabs=C[:, :-1].mean(0), names=np.array(names), n_score=nS)
+
+# ---------------- ablation: identical pipeline without cross-fitting ----------------
+# Stage 2 is trained on in-sample scores, i.e. scores produced for the training captures by the flow model FM
+# that was fitted on those same captures; everything else (raw statistics, grid, weights, validation) is unchanged.
+if A.nocf:
+    p_ins = proba(FM, X[I_T][:, iF]); Rtr_n, Str_n, ytr_n, _, _ = wfeat(I_T, p_ins); best = None
+    for c in gl:
+        mm = lgb.LGBMClassifier(n_estimators=2000, subsample=0.8, subsample_freq=1, colsample_bytree=0.8, n_jobs=2, verbose=-1, random_state=SEED, **c)
+        mm.fit(np.hstack([Str_n, Rtr_n]), ytr_n, sample_weight=sw, eval_set=[(A_va, yva)], callbacks=[lgb.early_stopping(50, verbose=False)])
+        s = metr(yva, proba(mm, A_va))['mcc']
+        if best is None or s > best[0]: best = (s, mm, c)
+    report('NoCrossFit', proba(best[1], np.hstack([Ste, Rte])), yte, cte, ute, dict(cfg=json.dumps(best[2])))
+    # diagnostic: how much more confident are in-sample than cross-fitted training scores (malicious-class / max-class score)
+    _c = lambda p: float(np.mean(np.maximum(p, 1 - p) if p.ndim == 1 else p.max(1)))
+    log(dict(level='diag', arm='score_confidence', oof_mean=_c(oof), insample_mean=_c(p_ins), test_mean=_c(p_te)))
+    if A.nocf == 2:
+        np.savez_compressed(OUT + f'pred/{TAG}_r{REP}.npz', **{f'{a}__{k}': v for a, d in PRED.items() for k, v in d.items()}); sys.exit(0)
 
 # ---------------- time-only control ----------------
 if K == 2: log(dict(level='window', arm='CONTROL_time_index_only', auc=roc_auc_score(yte, (ute % 100000).astype(float))))

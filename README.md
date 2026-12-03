@@ -48,6 +48,8 @@ Stages of `mil_run.py`:
 | `D3` | CF-MIL-Boost (scores + raw statistics) and the scores-only ablation |
 | `E` | Random-flow-split leakage check |
 
+Revision 3 adds two runs of `ext_run.py`: `--nocf 2` (the identical pipeline with Stage 2 trained on in-sample instead of cross-fitted flow scores; `ext/nocf_bin.jsonl`, `ext/nocf_cat.jsonl`) and `--drop_port 5228` (all flows to Google's push service removed before windowing, a robustness check for a possible testbed confound; `ext/drop5228_bin.jsonl`). In both, the CF-MIL-Boost arm reproduces the logged main results exactly where the data are unchanged.
+
 `ext_run.py --mode main` uses the same splits, seeds and code path as `mil_run.py` stages D1/D3 and reproduces their logged metrics exactly. The five-class comparison with the strongest baselines over 10 repetitions combines repetitions 0–4 of `mil_run.py` with repetitions 5–9 of `ext_run.py` (`ext/main_cat10.jsonl`).
 
 ## Reproducing the experiments
